@@ -18,6 +18,7 @@ from listings.models import Listing, ListingSearchQuery, MarketDailySnapshot, Sc
 
 from .market_exclusions import excluded_listing_ids
 
+MARKET_SOURCES = (SearchQuery.Source.CIAN, SearchQuery.Source.AVITO)
 VERSION = 1
 SEGMENT_FIELDS = ("district", "microdistrict", "rooms", "area")
 
@@ -90,6 +91,16 @@ def _quantile(values, fraction):
     return round(values[lower] + (values[upper] - values[lower]) * (position - lower))
 
 
+def _comparison_ready(snapshot):
+    # Avito обновляется ручным импортом: Scan не описывает актуальность его дневных цен.
+    if snapshot.source == SearchQuery.Source.AVITO:
+        return True
+    if snapshot.source == "all":
+        return snapshot.quality["comparison_ready"]
+    quality = snapshot.quality
+    return bool(quality.get("search_count")) and quality.get("successful_searches", 0) >= quality["search_count"]
+
+
 def _period_point(day, snapshots, filters):
     snapshot = snapshots.get(day)
     point = {"day": day.isoformat(), "median": None, "q25": None, "q75": None,
@@ -118,9 +129,8 @@ def _period_point(day, snapshots, filters):
     if any(item is None for item in interval):
         point["reason"] = f"Для сравнения нужны {comparison_days + 1} последовательных дневных срезов"
         return point
-    if any(item.quality.get("sources_complete") is False or not item.quality.get("search_count") or
-           item.quality.get("successful_searches", 0) < item.quality["search_count"] for item in interval):
-        point["reason"] = "Есть дни без успешного опроса каждого поиска"
+    if any(not _comparison_ready(item) for item in interval):
+        point["reason"] = "Есть дни без успешного опроса каждого поиска ЦИАН"
         return point
     previous = interval[-1]
     before = {row["id"]: row for row in previous.listings if _matches(row, filters)}
@@ -186,9 +196,9 @@ def _combined_snapshots(snapshots):
         quality = {key: sum(item.quality.get(key, 0) for item in items.values())
                    for key in ("search_count", "successful_searches", "failed_scans", "running_scans")}
         quality["coverage"] = "unverified"
-        quality["sources_complete"] = all(item.quality.get("search_count") for item in items.values())
+        quality["comparison_ready"] = all(_comparison_ready(item) for item in items.values())
         combined.append(SimpleNamespace(
-            day=day, captured_at=max(item.captured_at for item in items.values()),
+            day=day, source="all", captured_at=max(item.captured_at for item in items.values()),
             listings=[row for item in items.values() for row in item.listings], quality=quality,
             scope_hash=hashlib.sha256(json.dumps([
                 (source, items[source].scope_hash, items[source].methodology_version)
@@ -204,7 +214,7 @@ def market_trends_context(filters, *, today=None):
     filters["_excluded_ids"] = set() if filters.get("include_excluded") else excluded
     today = today or timezone.localdate()
     days_count = filters.get("days", 7)
-    queryset = MarketDailySnapshot.objects.filter(day__lte=today)
+    queryset = MarketDailySnapshot.objects.filter(day__lte=today, source__in=MARKET_SOURCES)
     if filters["source"] != "all":
         queryset = queryset.filter(source=filters["source"])
     latest_day = queryset.order_by("-day").values_list("day", flat=True).first()
@@ -231,6 +241,6 @@ def market_trends_context(filters, *, today=None):
             "comparison_start": start, "period_end": end,
             "comparison_days": days_count, "all_sources": filters["source"] == "all",
             "latest": snapshots[-1] if snapshots else None, "filters": filters,
-            "sources": SearchQuery.Source.choices, "has_data": bool(snapshots),
+            "sources": [choice for choice in SearchQuery.Source.choices if choice[0] in MARKET_SOURCES], "has_data": bool(snapshots),
             "excluded_count": len({row["id"] for snapshot in snapshots for row in snapshot.listings
                                    if row["id"] in excluded}), "include_excluded": bool(filters.get("include_excluded"))}

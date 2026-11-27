@@ -5,12 +5,15 @@ from django.contrib.auth.decorators import login_required
 from django.shortcuts import render
 
 from .models import SearchQuery
-from .services.market_trends import market_trends_context
+from .services.market_trends import MARKET_SOURCES, market_trends_context
 
 
 class MarketFiltersForm(forms.Form):
     include_excluded = forms.BooleanField(label="Полный рынок, включая исключённые", required=False)
-    source = forms.ChoiceField(label="Источник", choices=[("all", "Все")] + list(SearchQuery.Source.choices), initial="all")
+    source = forms.ChoiceField(
+        label="Источник", initial="all",
+        choices=[("all", "Все")] + [choice for choice in SearchQuery.Source.choices if choice[0] in MARKET_SOURCES],
+    )
     district = forms.CharField(label="Район", required=False, max_length=255)
     microdistrict = forms.CharField(label="Микрорайон", required=False, max_length=255)
     rooms = forms.IntegerField(label="Комнат", required=False, min_value=0, max_value=20)

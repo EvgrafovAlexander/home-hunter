@@ -239,7 +239,9 @@ def test_all_sources_combines_rows_and_compares_within_listing():
     assert point["reduced_pct"] == point["increased_pct"] == 50
     assert point["mean_change"] == 5
     assert context["all_sources"] is True
-    MarketDailySnapshot.objects.filter(source="avito", day=NOW.date()).update(quality={**QUALITY, "successful_searches": 0})
+    MarketDailySnapshot.objects.filter(source="avito").update(quality={**QUALITY, "successful_searches": 0})
+    assert market_trends_context({**FILTERS, "source": "all"}, today=NOW.date())["district_summary"][0]["matched_count"] == 2
+    MarketDailySnapshot.objects.filter(source="cian", day=NOW.date()).update(quality={**QUALITY, "successful_searches": 0})
     assert market_trends_context({**FILTERS, "source": "all"}, today=NOW.date())["district_summary"][0]["matched_count"] is None
 
 
@@ -296,3 +298,27 @@ def test_period_is_anchored_to_last_observation_not_current_date():
     assert context["period_end"] == NOW.date()
     assert context["comparison_start"] == NOW.date() - timedelta(days=7)
     assert context["district_summary"][0]["mean_change"] == -20
+
+
+
+def test_avito_comparison_uses_snapshots_without_successful_scans():
+    history([row(1)], [row(1, price=4_000_000)])
+    MarketDailySnapshot.objects.all().update(source="avito", quality={**QUALITY, "successful_searches": 0, "failed_scans": 4})
+    point = market_trends_context({"source": "avito", "days": 7}, today=NOW.date())["district_summary"][0]
+    assert point["matched_count"] == 1
+    assert point["mean_change"] == -20
+    middle = MarketDailySnapshot.objects.get(day=NOW.date() - timedelta(days=3))
+    middle.delete()
+    assert market_trends_context({"source": "avito", "days": 7}, today=NOW.date())["district_summary"][0]["mean_change"] is None
+
+
+def test_domclick_is_excluded_from_all_sources_and_choices():
+    from listings.views_market import MarketFiltersForm
+
+    history([row(1)], [row(1, price=4_000_000)])
+    MarketDailySnapshot.objects.create(day=NOW.date(), source="domclick", captured_at=NOW,
+                                       scope_hash="domclick", quality={}, listings=[row(2, price=1)])
+    context = market_trends_context({"source": "all", "days": 7}, today=NOW.date())
+    assert context["district_summary"][0]["active"] == 1
+    assert context["district_summary"][0]["mean_change"] == -20
+    assert not MarketFiltersForm({"source": "domclick", "days": 7}).is_valid()
