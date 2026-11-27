@@ -269,10 +269,10 @@ def test_monthly_comparison_requires_31_days_and_uses_30_day_baseline():
 def test_market_filter_choices_are_readable_and_validate_intervals():
     from listings.views_market import MarketFiltersForm
 
-    for days in (7, 30):
+    for days in (7, 30, 90, 180):
         form = MarketFiltersForm({"source": "all", "days": days, "comparison_days": 30})
         assert form.is_valid()
-    assert not MarketFiltersForm({"source": "all", "days": 90}).is_valid()
+    assert not MarketFiltersForm({"source": "all", "days": 365}).is_valid()
     assert "comparison_days" not in MarketFiltersForm().fields
 
 

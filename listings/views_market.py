@@ -16,7 +16,8 @@ class MarketFiltersForm(forms.Form):
     rooms = forms.IntegerField(label="Комнат", required=False, min_value=0, max_value=20)
     area_min = forms.FloatField(label="Площадь от, м²", required=False, min_value=0, max_value=10000)
     area_max = forms.FloatField(label="До, м²", required=False, min_value=0, max_value=10000)
-    days = forms.TypedChoiceField(label="Период", choices=((7, "Неделя"), (30, "Месяц")),
+    days = forms.TypedChoiceField(label="Период", choices=(
+        (7, "Неделя"), (30, "Месяц"), (90, "3 месяца"), (180, "Полгода")),
                                   coerce=int, initial=7)
 
     def clean(self):
