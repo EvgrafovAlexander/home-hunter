@@ -69,6 +69,8 @@ def capture_market_snapshot():
 def _matches(row, filters):
     if row["id"] in filters.get("_excluded_ids", ()):
         return False
+    if "_district" in filters and row.get("district") != filters["_district"]:
+        return False
     for key in ("district", "microdistrict", "rooms"):
         if filters.get(key) not in (None, "") and str(row.get(key)) != str(filters[key]):
             return False
@@ -91,7 +93,9 @@ def _weekly_point(day, snapshots, filters):
     snapshot = snapshots.get(day)
     point = {"day": day.isoformat(), "median": None, "q25": None, "q75": None,
              "active": None, "samples": None, "new": None, "removed": None,
-             "reduced_pct": None, "matched_change": None, "matched_count": None,
+             "reduced_pct": None, "increased_pct": None, "unchanged_pct": None,
+             "mean_change": None, "typical_reduction": None, "typical_increase": None,
+             "matched_change": None, "matched_count": None,
              "reason": "Нет дневного среза", "quality": None, "scope_changed": False}
     if snapshot is None:
         return point
@@ -131,13 +135,42 @@ def _weekly_point(day, snapshots, filters):
         matched_count=len(changes), reason="Наблюдаемые изменения; полнота охвата не подтверждена",
     )
     if changes:
-        point.update(reduced_pct=round(100 * sum(change < 0 for change in changes) / len(changes), 1),
-                     matched_change=round(median(changes), 2))
+        reductions = [change for change in changes if change < 0]
+        increases = [change for change in changes if change > 0]
+        point.update(
+            increased_pct=round(100 * len(increases) / len(changes), 1),
+            unchanged_pct=round(100 * sum(change == 0 for change in changes) / len(changes), 1),
+            mean_change=round(sum(changes) / len(changes), 2),
+            typical_reduction=round(median(reductions), 2) if reductions else None,
+            typical_increase=round(median(increases), 2) if increases else None,
+            reduced_pct=round(100 * sum(change < 0 for change in changes) / len(changes), 1),
+            matched_change=round(median(changes), 2),
+        )
     return point
 
 
+def _district_summary(day, snapshots, filters):
+    if day is None:
+        return []
+    previous_day = day - timedelta(days=7)
+    districts = {row.get("district") for date in (day, previous_day)
+                 if date in snapshots for row in snapshots[date].listings
+                 if row["active"] and _matches(row, filters)}
+    result = []
+    for district in sorted(districts, key=lambda value: value or ""):
+        segment = {**filters, "_district": district}
+        point = _weekly_point(day, snapshots, segment)
+        previous = _weekly_point(previous_day, snapshots, segment)
+        point.update(district=district or "Район не указан", median_change=None,
+                     small_sample=point["matched_count"] is not None and point["matched_count"] < 30)
+        if point["matched_count"] is not None and point["median"] and previous["median"]:
+            point["median_change"] = round((point["median"] / previous["median"] - 1) * 100, 2)
+        result.append(point)
+    return result
+
+
 def market_trends_context(filters, *, today=None):
-    """Возвращает недельные точки и исторические варианты фильтров без личных скрытий."""
+    """Возвращает недельные точки, сводку районов и фильтры без личных скрытий."""
     filters = dict(filters)
     excluded = set(excluded_listing_ids())
     filters["_excluded_ids"] = set() if filters.get("include_excluded") else excluded
@@ -163,6 +196,8 @@ def market_trends_context(filters, *, today=None):
         days.append(latest)
     points = [_weekly_point(day, by_day, filters) for day in days]
     return {"points": points, "options": {key: sorted(values) for key, values in options.items()},
+            "district_summary": _district_summary(latest, by_day, filters),
+            "comparison_start": latest - timedelta(days=7) if latest else None,
             "latest": snapshots[-1] if snapshots else None, "filters": filters,
             "sources": SearchQuery.Source.choices, "has_data": bool(snapshots),
             "excluded_count": len({row["id"] for snapshot in snapshots for row in snapshot.listings

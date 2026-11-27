@@ -157,6 +157,8 @@ def test_view_requires_login_validates_filters_and_renders_history(client):
     assert response.status_code == 200
     assert 'id="market-points"' in response.content.decode()
     assert 'data-market-chart="matched"' in response.content.decode()
+    assert "Сводка по районам за 7 дней" in response.content.decode()
+    assert response.context["district_summary"][0]["unchanged_pct"] == 100
     assert response.context["points"][-1]["median"] == 100_000
     for params in ({"source": "unknown"}, {"weeks": 999}, {"area_min": 70, "area_max": 50},
                    {"area_min": "nan"}, {"rooms": "<script>"}):
@@ -164,3 +166,56 @@ def test_view_requires_login_validates_filters_and_renders_history(client):
         assert invalid.status_code == 200
         assert invalid.context["form"].errors
         assert 'id="market-points"' not in invalid.content.decode()
+
+
+def test_district_summary_separates_price_changes_from_composition():
+    history([row(1), row(2), row(3), row(4)],
+            [row(1, price=4_500_000), row(2, price=5_500_000), row(3),
+             row(4, active=False), row(5, price=10_000_000)])
+    summary = market_trends_context(FILTERS, today=NOW.date())["district_summary"]
+    assert len(summary) == 1
+    point = summary[0]
+    assert point["district"] == "Кировский"
+    assert point["active"] == 4
+    assert point["matched_count"] == 3
+    assert point["reduced_pct"] == point["increased_pct"] == point["unchanged_pct"] == 33.3
+    assert point["mean_change"] == 0
+    assert point["typical_reduction"] == -10
+    assert point["typical_increase"] == 10
+    assert point["median_change"] == 5
+    assert point["small_sample"] is True
+
+
+def test_district_summary_respects_filters_and_unknown_district():
+    history([row(1), row(2, district=None), row(3, district="Советский", rooms=3)],
+            [row(1, price=4_000_000), row(2, district=None),
+             row(3, district="Советский", rooms=3)])
+    context = market_trends_context({**FILTERS, "rooms": 2}, today=NOW.date())
+    assert {p["district"] for p in context["district_summary"]} == {"Кировский", "Район не указан"}
+    unknown = next(p for p in context["district_summary"] if p["district"] == "Район не указан")
+    assert unknown["matched_count"] == 1
+    assert unknown["unchanged_pct"] == 100
+    assert unknown["typical_reduction"] is None
+    assert unknown["typical_increase"] is None
+    selected = market_trends_context({**FILTERS, "district": "Кировский"}, today=NOW.date())
+    assert len(selected["district_summary"]) == 1
+    assert selected["district_summary"][0]["reduced_pct"] == 100
+
+
+@pytest.mark.parametrize("problem", ["gap", "scope", "no_scan"])
+def test_district_summary_does_not_compare_unreliable_history(problem):
+    history([row(1)], [row(1, price=4_000_000)])
+    middle = MarketDailySnapshot.objects.get(day=(NOW - timedelta(days=3)).date())
+    if problem == "gap":
+        middle.delete()
+    else:
+        if problem == "scope":
+            middle.scope_hash = "other"
+        else:
+            middle.quality["successful_searches"] = 0
+        middle.save()
+    point = market_trends_context(FILTERS, today=NOW.date())["district_summary"][0]
+    assert point["median"] == 80_000
+    for key in ("median_change", "reduced_pct", "increased_pct", "unchanged_pct", "mean_change",
+                "typical_reduction", "typical_increase", "matched_count"):
+        assert point[key] is None

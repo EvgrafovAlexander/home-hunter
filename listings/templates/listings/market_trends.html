@@ -16,6 +16,26 @@
   <datalist id="market-microdistricts">{% for item in options.microdistrict %}<option value="{{ item }}">{% endfor %}</datalist>
   {% if has_data %}
     <p class="market-notice">Последний срез: {{ latest.captured_at|date:'d.m.Y H:i' }}. Полнота охвата не подтверждена: успешный опрос может читать только часть выдачи. Пропуски не заменяются нулями.</p>
+    <h2>Сводка по районам за 7 дней</h2>
+    <p>{{ comparison_start|date:'d.m.Y' }} — {{ latest.day|date:'d.m.Y' }}. Учитываются выбранный источник, фильтры и исключения.
+      Доли и изменения цен рассчитаны по объявлениям, активным на обе даты с неизменными характеристиками.
+      Изменение медианы ₽/м² также зависит от состава предложения. Это цены предложения в наблюдаемой базе.</p>
+    <div class="market-table-wrap"><table class="market-table market-district-table">
+      <caption>Районы: снижения, повышения и размер изменений</caption>
+      <thead><tr><th>Район</th><th>Активных</th><th>Медиана, ₽/м²</th><th>Изменение медианы, %</th><th>Снизили, %</th><th>Повысили, %</th><th>Без изменений, %</th><th>Среднее изменение у тех же, %</th><th>Типичное снижение, %</th><th>Типичное повышение, %</th><th>Пар</th><th>Качество / сравнение</th></tr></thead>
+      <tbody>{% for point in district_summary %}<tr>
+        <th scope="row">{{ point.district }}</th><td>{{ point.active|default_if_none:'—' }}</td>
+        <td>{{ point.median|default_if_none:'—' }}</td><td>{{ point.median_change|default_if_none:'—' }}</td>
+        <td>{{ point.reduced_pct|default_if_none:'—' }}</td><td>{{ point.increased_pct|default_if_none:'—' }}</td>
+        <td>{{ point.unchanged_pct|default_if_none:'—' }}</td><td>{{ point.mean_change|default_if_none:'—' }}</td>
+        <td>{{ point.typical_reduction|default_if_none:'—' }}</td><td>{{ point.typical_increase|default_if_none:'—' }}</td>
+        <td>{{ point.matched_count|default_if_none:'—' }}</td>
+        <td>{% if point.small_sample %}<strong>Малая выборка: менее 30 пар.</strong><br>{% endif %}{{ point.reason }}</td>
+      </tr>{% empty %}<tr><td colspan="12">Нет объявлений по выбранным фильтрам на даты сравнения.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p>Типичное снижение — медиана изменений только среди снизивших цену; типичное повышение — только среди повысивших.
+      Среднее изменение включает квартиры без изменения цены и чувствительно к единичным большим изменениям.
+      Доли округлены и могут не давать ровно 100%. Прочерк означает отсутствие данных для расчёта.</p>
     <div class="market-charts">
       <article><h2>Цена за м²</h2><p>Медиана и диапазон 25–75% активных предложений.</p><div data-market-chart="prices"></div></article>
       <article><h2>Активное предложение</h2><p>Количество объявлений на дату среза.</p><div data-market-chart="active"></div></article>
