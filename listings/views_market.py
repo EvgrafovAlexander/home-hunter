@@ -16,11 +16,8 @@ class MarketFiltersForm(forms.Form):
     rooms = forms.IntegerField(label="Комнат", required=False, min_value=0, max_value=20)
     area_min = forms.FloatField(label="Площадь от, м²", required=False, min_value=0, max_value=10000)
     area_max = forms.FloatField(label="До, м²", required=False, min_value=0, max_value=10000)
-    days = forms.TypedChoiceField(label="История на графиках", choices=(
-        (7, "Неделя"), (30, "Месяц"), (90, "3 месяца"), (180, "Полгода"), (365, "Год")),
-        coerce=int, initial=30)
-    comparison_days = forms.TypedChoiceField(label="Сравнение цен", choices=(
-        (7, "За 7 дней"), (30, "За 30 дней")), coerce=int, initial=7)
+    days = forms.TypedChoiceField(label="Период", choices=((7, "Неделя"), (30, "Месяц")),
+                                  coerce=int, initial=7)
 
     def clean(self):
         data = super().clean()
@@ -35,8 +32,7 @@ def market_trends(request):
     """Показывает динамику выбранных площадок с явными ограничениями сравнения."""
     data = request.GET.copy()
     data.setdefault("source", "all")
-    data.setdefault("days", "30")
-    data.setdefault("comparison_days", "7")
+    data.setdefault("days", "7")
     form = MarketFiltersForm(data)
     context = {"form": form}
     if form.is_valid():

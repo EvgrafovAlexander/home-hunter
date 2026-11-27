@@ -90,7 +90,7 @@ def _quantile(values, fraction):
     return round(values[lower] + (values[upper] - values[lower]) * (position - lower))
 
 
-def _weekly_point(day, snapshots, filters):
+def _period_point(day, snapshots, filters):
     snapshot = snapshots.get(day)
     point = {"day": day.isoformat(), "median": None, "q25": None, "q75": None,
              "active": None, "samples": None, "new": None, "removed": None,
@@ -109,7 +109,7 @@ def _weekly_point(day, snapshots, filters):
                  scope=f"{snapshot.scope_hash}:{snapshot.methodology_version}")
     if prices:
         point.update(median=round(median(prices)), q25=_quantile(prices, .25), q75=_quantile(prices, .75))
-    comparison_days = filters.get("comparison_days", 7)
+    comparison_days = (day - filters["_period_start"]).days
     interval = [snapshots.get(day - timedelta(days=offset)) for offset in range(comparison_days + 1)]
     if any(item is not None and (item.scope_hash, item.methodology_version) !=
            (snapshot.scope_hash, snapshot.methodology_version) for item in interval):
@@ -154,15 +154,15 @@ def _weekly_point(day, snapshots, filters):
 def _district_summary(day, snapshots, filters):
     if day is None:
         return []
-    previous_day = day - timedelta(days=filters.get("comparison_days", 7))
+    previous_day = filters["_period_start"]
     districts = {row.get("district") for date in (day, previous_day)
                  if date in snapshots for row in snapshots[date].listings
                  if row["active"] and _matches(row, filters)}
     result = []
     for district in sorted(districts, key=lambda value: value or ""):
         segment = {**filters, "_district": district}
-        point = _weekly_point(day, snapshots, segment)
-        previous = _weekly_point(previous_day, snapshots, segment)
+        point = _period_point(day, snapshots, segment)
+        previous = _period_point(previous_day, snapshots, segment)
         point.update(district=district or "Район не указан", median_change=None,
                      small_sample=point["matched_count"] is not None and point["matched_count"] < 30)
         if point["matched_count"] is not None and point["median"] and previous["median"]:
@@ -198,18 +198,20 @@ def _combined_snapshots(snapshots):
 
 
 def market_trends_context(filters, *, today=None):
-    """Возвращает недельные точки, сводку районов и фильтры без личных скрытий."""
+    """Возвращает дневные точки и сводку районов относительно начала одного периода."""
     filters = dict(filters)
     excluded = set(excluded_listing_ids())
     filters["_excluded_ids"] = set() if filters.get("include_excluded") else excluded
     today = today or timezone.localdate()
-    days_count = filters.get("days", filters.get("weeks", 12) * 7)
-    comparison_days = filters.get("comparison_days", 7)
-    start = today - timedelta(days=days_count)
-    queryset = MarketDailySnapshot.objects.filter(day__gte=start - timedelta(days=comparison_days), day__lte=today)
+    days_count = filters.get("days", 7)
+    queryset = MarketDailySnapshot.objects.filter(day__lte=today)
     if filters["source"] != "all":
         queryset = queryset.filter(source=filters["source"])
-    snapshots = list(queryset.order_by("day", "source"))
+    latest_day = queryset.order_by("-day").values_list("day", flat=True).first()
+    end = latest_day or today
+    start = end - timedelta(days=days_count)
+    filters["_period_start"] = start
+    snapshots = list(queryset.filter(day__gte=start).order_by("day", "source"))
     if filters["source"] == "all":
         snapshots = _combined_snapshots(snapshots)
     by_day = {snapshot.day: snapshot for snapshot in snapshots}
@@ -221,17 +223,13 @@ def market_trends_context(filters, *, today=None):
             for key in options:
                 if row.get(key) not in (None, ""):
                     options[key].add(row[key])
-    # Законченные недели представлены воскресеньем; текущая — последним наблюдением.
-    end = today - timedelta(days=(today.weekday() + 1) % 7)
-    days = [end - timedelta(weeks=offset) for offset in reversed(range((days_count + 6) // 7))]
-    latest = snapshots[-1].day if snapshots else None
-    if latest and latest > end:
-        days.append(latest)
-    points = [_weekly_point(day, by_day, filters) for day in days]
+    # Все графики и итоговая таблица используют одни и те же границы периода.
+    days = [start + timedelta(days=offset) for offset in range(days_count + 1)]
+    points = [_period_point(day, by_day, filters) for day in days]
     return {"points": points, "options": {key: sorted(values) for key, values in options.items()},
-            "district_summary": _district_summary(latest, by_day, filters),
-            "comparison_start": latest - timedelta(days=comparison_days) if latest else None,
-            "comparison_days": comparison_days, "all_sources": filters["source"] == "all",
+            "district_summary": _district_summary(end if snapshots else None, by_day, filters),
+            "comparison_start": start, "period_end": end,
+            "comparison_days": days_count, "all_sources": filters["source"] == "all",
             "latest": snapshots[-1] if snapshots else None, "filters": filters,
             "sources": SearchQuery.Source.choices, "has_data": bool(snapshots),
             "excluded_count": len({row["id"] for snapshot in snapshots for row in snapshot.listings

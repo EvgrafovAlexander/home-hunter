@@ -158,6 +158,8 @@ def test_view_requires_login_validates_filters_and_renders_history(client):
     assert 'id="market-points"' in response.content.decode()
     assert 'data-market-chart="matched"' in response.content.decode()
     assert "Сводка по районам за 7 дней" in response.content.decode()
+    assert 'id="id_comparison_days"' not in response.content.decode()
+    assert "Один период для всей страницы" in response.content.decode()
     assert response.context["district_summary"][0]["unchanged_pct"] == 100
     assert response.context["points"][-1]["median"] == 100_000
     for params in ({"source": "unknown"}, {"days": 999}, {"area_min": 70, "area_max": 50},
@@ -267,7 +269,30 @@ def test_monthly_comparison_requires_31_days_and_uses_30_day_baseline():
 def test_market_filter_choices_are_readable_and_validate_intervals():
     from listings.views_market import MarketFiltersForm
 
-    for days in (7, 30, 90, 180, 365):
+    for days in (7, 30):
         form = MarketFiltersForm({"source": "all", "days": days, "comparison_days": 30})
         assert form.is_valid()
-    assert not MarketFiltersForm({"source": "all", "days": 30, "comparison_days": 999}).is_valid()
+    assert not MarketFiltersForm({"source": "all", "days": 90}).is_valid()
+    assert "comparison_days" not in MarketFiltersForm().fields
+
+
+
+def test_one_period_aligns_daily_charts_and_district_summary():
+    history([row(1)], [row(1, price=4_000_000)])
+    context = market_trends_context({"source": "cian", "days": 7, "comparison_days": 30}, today=NOW.date())
+    points = context["points"]
+    assert len(points) == 8
+    assert points[0]["day"] == context["comparison_start"].isoformat()
+    assert points[-1]["day"] == context["period_end"].isoformat()
+    assert points[0]["mean_change"] == 0
+    assert points[1]["matched_count"] == 1
+    assert points[-1]["mean_change"] == context["district_summary"][0]["mean_change"] == -20
+    assert context["comparison_days"] == 7
+
+
+def test_period_is_anchored_to_last_observation_not_current_date():
+    history([row(1)], [row(1, price=4_000_000)])
+    context = market_trends_context({"source": "cian", "days": 7}, today=NOW.date() + timedelta(days=3))
+    assert context["period_end"] == NOW.date()
+    assert context["comparison_start"] == NOW.date() - timedelta(days=7)
+    assert context["district_summary"][0]["mean_change"] == -20
