@@ -160,7 +160,7 @@ def test_view_requires_login_validates_filters_and_renders_history(client):
     assert "Сводка по районам за 7 дней" in response.content.decode()
     assert response.context["district_summary"][0]["unchanged_pct"] == 100
     assert response.context["points"][-1]["median"] == 100_000
-    for params in ({"source": "unknown"}, {"weeks": 999}, {"area_min": 70, "area_max": 50},
+    for params in ({"source": "unknown"}, {"days": 999}, {"area_min": 70, "area_max": 50},
                    {"area_min": "nan"}, {"rooms": "<script>"}):
         invalid = client.get(url, params)
         assert invalid.status_code == 200
@@ -219,3 +219,55 @@ def test_district_summary_does_not_compare_unreliable_history(problem):
     for key in ("median_change", "reduced_pct", "increased_pct", "unchanged_pct", "mean_change",
                 "typical_reduction", "typical_increase", "matched_count"):
         assert point[key] is None
+
+
+
+def test_all_sources_combines_rows_and_compares_within_listing():
+    history([row(1)], [row(1, price=4_500_000)])
+    for snapshot in list(MarketDailySnapshot.objects.all()):
+        MarketDailySnapshot.objects.create(
+            day=snapshot.day, source="avito", captured_at=snapshot.captured_at,
+            scope_hash="avito", quality=deepcopy(QUALITY),
+            listings=[row(2, price=6_000_000 if snapshot.day == NOW.date() else 5_000_000)],
+        )
+    context = market_trends_context({**FILTERS, "source": "all"}, today=NOW.date())
+    point = context["district_summary"][0]
+    assert point["active"] == 2
+    assert point["matched_count"] == 2
+    assert point["reduced_pct"] == point["increased_pct"] == 50
+    assert point["mean_change"] == 5
+    assert context["all_sources"] is True
+    MarketDailySnapshot.objects.filter(source="avito", day=NOW.date()).update(quality={**QUALITY, "successful_searches": 0})
+    assert market_trends_context({**FILTERS, "source": "all"}, today=NOW.date())["district_summary"][0]["matched_count"] is None
+
+
+def test_all_sources_missing_day_does_not_create_false_comparison():
+    history([row(1)], [row(1)])
+    MarketDailySnapshot.objects.create(day=NOW.date(), source="avito", captured_at=NOW,
+                                       scope_hash="avito", quality=QUALITY, listings=[row(2)])
+    point = market_trends_context({**FILTERS, "source": "all"}, today=NOW.date())["district_summary"][0]
+    assert point["active"] == 2
+    assert point["matched_count"] is None
+
+
+def test_monthly_comparison_requires_31_days_and_uses_30_day_baseline():
+    for offset in range(31):
+        instant = NOW - timedelta(days=offset)
+        MarketDailySnapshot.objects.create(
+            day=instant.date(), source="cian", captured_at=instant, scope_hash="scope",
+            quality=QUALITY, listings=[row(1, price=5_000_000 if offset else 4_000_000)])
+    filters = {"source": "cian", "days": 30, "comparison_days": 30}
+    context = market_trends_context(filters, today=NOW.date())
+    assert context["district_summary"][0]["mean_change"] == -20
+    assert context["comparison_start"] == NOW.date() - timedelta(days=30)
+    MarketDailySnapshot.objects.filter(day=NOW.date() - timedelta(days=20)).delete()
+    assert market_trends_context(filters, today=NOW.date())["district_summary"][0]["mean_change"] is None
+
+
+def test_market_filter_choices_are_readable_and_validate_intervals():
+    from listings.views_market import MarketFiltersForm
+
+    for days in (7, 30, 90, 180, 365):
+        form = MarketFiltersForm({"source": "all", "days": days, "comparison_days": 30})
+        assert form.is_valid()
+    assert not MarketFiltersForm({"source": "all", "days": 30, "comparison_days": 999}).is_valid()

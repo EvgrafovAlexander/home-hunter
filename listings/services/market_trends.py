@@ -8,6 +8,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 from statistics import median
+from types import SimpleNamespace
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef
@@ -108,15 +109,16 @@ def _weekly_point(day, snapshots, filters):
                  scope=f"{snapshot.scope_hash}:{snapshot.methodology_version}")
     if prices:
         point.update(median=round(median(prices)), q25=_quantile(prices, .25), q75=_quantile(prices, .75))
-    interval = [snapshots.get(day - timedelta(days=offset)) for offset in range(8)]
+    comparison_days = filters.get("comparison_days", 7)
+    interval = [snapshots.get(day - timedelta(days=offset)) for offset in range(comparison_days + 1)]
     if any(item is not None and (item.scope_hash, item.methodology_version) !=
            (snapshot.scope_hash, snapshot.methodology_version) for item in interval):
         point.update(reason="Изменился охват поиска или методика", scope_changed=True)
         return point
     if any(item is None for item in interval):
-        point["reason"] = "Для сравнения нужны 8 последовательных дневных срезов"
+        point["reason"] = f"Для сравнения нужны {comparison_days + 1} последовательных дневных срезов"
         return point
-    if any(not item.quality.get("search_count") or
+    if any(item.quality.get("sources_complete") is False or not item.quality.get("search_count") or
            item.quality.get("successful_searches", 0) < item.quality["search_count"] for item in interval):
         point["reason"] = "Есть дни без успешного опроса каждого поиска"
         return point
@@ -152,7 +154,7 @@ def _weekly_point(day, snapshots, filters):
 def _district_summary(day, snapshots, filters):
     if day is None:
         return []
-    previous_day = day - timedelta(days=7)
+    previous_day = day - timedelta(days=filters.get("comparison_days", 7))
     districts = {row.get("district") for date in (day, previous_day)
                  if date in snapshots for row in snapshots[date].listings
                  if row["active"] and _matches(row, filters)}
@@ -169,16 +171,47 @@ def _district_summary(day, snapshots, filters):
     return result
 
 
+def _combined_snapshots(snapshots):
+    # Состав источников фиксирован на весь период: пропуск площадки не означает нулевой рынок.
+    sources = sorted({snapshot.source for snapshot in snapshots
+                      if snapshot.listings or snapshot.quality.get("search_count")})
+    by_day = {}
+    for snapshot in snapshots:
+        if snapshot.source in sources:
+            by_day.setdefault(snapshot.day, {})[snapshot.source] = snapshot
+    combined = []
+    for day, items in sorted(by_day.items()):
+        if set(items) != set(sources):
+            continue
+        quality = {key: sum(item.quality.get(key, 0) for item in items.values())
+                   for key in ("search_count", "successful_searches", "failed_scans", "running_scans")}
+        quality["coverage"] = "unverified"
+        quality["sources_complete"] = all(item.quality.get("search_count") for item in items.values())
+        combined.append(SimpleNamespace(
+            day=day, captured_at=max(item.captured_at for item in items.values()),
+            listings=[row for item in items.values() for row in item.listings], quality=quality,
+            scope_hash=hashlib.sha256(json.dumps([
+                (source, items[source].scope_hash, items[source].methodology_version)
+                for source in sources]).encode()).hexdigest(), methodology_version=VERSION,
+        ))
+    return combined
+
+
 def market_trends_context(filters, *, today=None):
     """Возвращает недельные точки, сводку районов и фильтры без личных скрытий."""
     filters = dict(filters)
     excluded = set(excluded_listing_ids())
     filters["_excluded_ids"] = set() if filters.get("include_excluded") else excluded
     today = today or timezone.localdate()
-    weeks = filters.get("weeks", 12)
-    start = today - timedelta(weeks=weeks)
-    snapshots = list(MarketDailySnapshot.objects.filter(source=filters["source"], day__gte=start - timedelta(days=7),
-                                                         day__lte=today).order_by("day"))
+    days_count = filters.get("days", filters.get("weeks", 12) * 7)
+    comparison_days = filters.get("comparison_days", 7)
+    start = today - timedelta(days=days_count)
+    queryset = MarketDailySnapshot.objects.filter(day__gte=start - timedelta(days=comparison_days), day__lte=today)
+    if filters["source"] != "all":
+        queryset = queryset.filter(source=filters["source"])
+    snapshots = list(queryset.order_by("day", "source"))
+    if filters["source"] == "all":
+        snapshots = _combined_snapshots(snapshots)
     by_day = {snapshot.day: snapshot for snapshot in snapshots}
     options = {key: set() for key in ("district", "microdistrict", "rooms")}
     for snapshot in snapshots:
@@ -190,14 +223,15 @@ def market_trends_context(filters, *, today=None):
                     options[key].add(row[key])
     # Законченные недели представлены воскресеньем; текущая — последним наблюдением.
     end = today - timedelta(days=(today.weekday() + 1) % 7)
-    days = [end - timedelta(weeks=offset) for offset in reversed(range(weeks))]
+    days = [end - timedelta(weeks=offset) for offset in reversed(range((days_count + 6) // 7))]
     latest = snapshots[-1].day if snapshots else None
     if latest and latest > end:
         days.append(latest)
     points = [_weekly_point(day, by_day, filters) for day in days]
     return {"points": points, "options": {key: sorted(values) for key, values in options.items()},
             "district_summary": _district_summary(latest, by_day, filters),
-            "comparison_start": latest - timedelta(days=7) if latest else None,
+            "comparison_start": latest - timedelta(days=comparison_days) if latest else None,
+            "comparison_days": comparison_days, "all_sources": filters["source"] == "all",
             "latest": snapshots[-1] if snapshots else None, "filters": filters,
             "sources": SearchQuery.Source.choices, "has_data": bool(snapshots),
             "excluded_count": len({row["id"] for snapshot in snapshots for row in snapshot.listings
